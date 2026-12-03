@@ -51,3 +51,33 @@ def test_is_valid_block_invalid_block_number(last_block, new_block):
         Exception, match="The block number must only increase by 1"
     ):
         Block.is_valid_block(last_block, new_block)
+
+
+def test_block_to_json():
+    parent_hash = "0" * 64
+    beneficiary = "0" * 64
+    number = 1
+    timestamp = 1
+
+    block = Block(parent_hash, beneficiary, number, timestamp)
+    json_data = block.to_json()
+
+    expected_json_data = {
+        "parent_hash": parent_hash,
+        "beneficiary": beneficiary,
+        "number": number,
+        "timestamp": timestamp,
+    }
+    assert json_data == expected_json_data
+
+
+def test_block_from_json():
+    json_data = {
+        "parent_hash": "0" * 64,
+        "beneficiary": "0" * 64,
+        "number": 1,
+        "timestamp": 1,
+    }
+    new_block = Block.from_json(json_data)
+    for key in json_data.keys():
+        assert getattr(new_block, key) == json_data.get(key)

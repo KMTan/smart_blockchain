@@ -15,6 +15,13 @@ class Block:
     def get_block_header(self):
         return self.__dict__
 
+    def to_json(self):
+        return self.__dict__
+
+    @staticmethod
+    def from_json(block_json):
+        return Block(**block_json)
+
     @staticmethod
     def forge_genesis_block(transaction_series=None, state=None):
         return Block(
