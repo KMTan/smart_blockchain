@@ -4,20 +4,23 @@ import uuid
 from threading import Thread
 from p2pnetwork.node import Node
 from blockchain.block import Block
+from transaction.transaction import Transaction
 from config import DEFAULT_HOST, DEFAULT_TCP_PORT
 
 MESSAGE_TYPE = {
     "DISCOVERY": 1,
     "ADD_BLOCK": 2,
+    "TRANSACTION": 3,
 }
 
 
 class P2pNode(Node):
-    def __init__(self, host, port, blockchain, id=None):
+    def __init__(self, host, port, blockchain, transaction_queue, id=None):
         super().__init__(host, port, id)
         self.host = host
         self.port = port
         self.blockchain = blockchain
+        self.transaction_queue = transaction_queue
         self.start_p2p()
 
     def start_p2p(self):
@@ -58,6 +61,14 @@ class P2pNode(Node):
         }
         self.send_to_nodes(json.dumps(message))
 
+    def broadcast_transaction(self, transaction):
+        message = {
+            "id": str(uuid.uuid4()),
+            "message_type": MESSAGE_TYPE["TRANSACTION"],
+            "data": transaction.to_json(),
+        }
+        self.send_to_nodes(json.dumps(message))
+
     def node_message(self, node, data):
         if data.get("message_type") == MESSAGE_TYPE["DISCOVERY"]:
             node_peers = data.get("data").get("connected_peers")
@@ -79,4 +90,9 @@ class P2pNode(Node):
                         )
 
         elif data.get("message_type") == MESSAGE_TYPE["ADD_BLOCK"]:
-            self.blockchain.add_block(Block.from_json(data.get("data")))
+            self.blockchain.add_block(
+                Block.from_json(data.get("data")), self.transaction_queue
+            )
+
+        elif data.get("message_type") == MESSAGE_TYPE["TRANSACTION"]:
+            self.transaction_queue.add(Transaction.from_json(data.get("data")))

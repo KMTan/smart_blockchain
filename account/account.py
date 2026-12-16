@@ -59,6 +59,14 @@ class Account:
         except InvalidSignature:
             return False
 
+    @staticmethod
+    def get_account_balance(address, state):
+        account_data = state.get_account(address)
+        if account_data:
+            return account_data.get("balance")
+        else:
+            raise Exception("Invalid account address")
+
 
 def main():
     account = Account()

@@ -1,10 +1,20 @@
 import sys
 from random import randint
 import requests
-from flask import Flask
+from flask import Flask, jsonify, make_response, request
+from account.account import Account
 from blockchain.blockchain import Blockchain, Block
 from network.p2pnode import P2pNode
-from config import DEFAULT_HTTP_PORT, DEFAULT_HOST, DEFAULT_TCP_PORT
+from storage.state import State
+from transaction.transaction import Transaction, TRANSACTION_TYPE
+from transaction.transaction_queue import TransactionQueue
+from config import (
+    DEFAULT_HTTP_PORT,
+    DEFAULT_HOST,
+    DEFAULT_TCP_PORT,
+    VALIDATOR_STARTING_BALANCE,
+    VALIDATOR_STARTING_STAKE,
+)
 
 HTTP_PORT = DEFAULT_HTTP_PORT
 NODE_TCP_PORT = DEFAULT_TCP_PORT
@@ -16,8 +26,11 @@ if len(sys.argv) > 1:
 
 app = Flask(__name__)
 
-blockchain = Blockchain()
-node = P2pNode(DEFAULT_HOST, NODE_TCP_PORT, blockchain)
+state = State()
+transaction_queue = TransactionQueue()
+validator_account = Account(VALIDATOR_STARTING_BALANCE, VALIDATOR_STARTING_STAKE)
+blockchain = Blockchain(state)
+node = P2pNode(DEFAULT_HOST, NODE_TCP_PORT, blockchain, transaction_queue)
 
 
 @app.route("/")
@@ -36,9 +49,40 @@ def route_blockchain_forge_genesis_block():
         if len(blockchain.chain):
             raise Exception("Genesis block already exist")
 
-        genesis_block = Block.forge_genesis_block()
+        transaction_list = [
+            Transaction.from_json(transaction_json)
+            for transaction_json in transaction_queue.get_transaction_series()
+        ]
+
+        if not transaction_list:
+            raise Exception(
+                "No transactions found for forging the genesis block"
+            )
+
+        if [
+            transaction
+            for transaction in transaction_list
+            if transaction.data.get("type")
+            != TRANSACTION_TYPE["CREATE_ACCOUNT"]
+        ]:
+            raise Exception(
+                "Only create account transactions are allowed in the Genesis block"
+            )
+
+        if not [
+            transaction
+            for transaction in transaction_list
+            if transaction.data.get("account_data").get("stake") > 0
+        ]:
+            raise Exception(
+                "No transaction found for registering a validator! Cannot forge the Genesis block"
+            )
+
+        genesis_block = Block.forge_genesis_block(
+            transaction_queue.get_transaction_series(), state
+        )
         if genesis_block:
-            blockchain.add_block(genesis_block)
+            blockchain.add_block(genesis_block, transaction_queue)
             node.broadcast_block(genesis_block)
             return genesis_block.to_json()
     except Exception as e:
@@ -50,20 +94,82 @@ def route_blockchain_forge_block():
     try:
         if not len(blockchain.chain):
             raise Exception(
-                "No genesis block found, use /blockchain/forge_genesis_block to forge the genesis block."
+                "No genesis block found, use /blockchain/forge_genesis_block"
+                " to forge the genesis block."
             )
 
-        forged_block = Block.forge_block(blockchain.chain[-1])
+        if len(transaction_queue.get_transaction_series()) == 0:
+            raise Exception("No transaction available for forging a block")
+
+        forged_block = Block.forge_block(
+            blockchain.chain[-1],
+            transaction_queue.get_transaction_series(),
+            state,
+        )
         if forged_block:
-            blockchain.add_block(forged_block)
+            blockchain.add_block(forged_block, transaction_queue)
             node.broadcast_block(forged_block)
             return forged_block.to_json()
     except Exception as e:
         return {"error": str(e)}, HTTP_ERROR_CODE
 
 
+@app.route("/account/register_validator")
+def route_account_register_validator_account():
+    if not state.get_account(validator_account.address):
+        transaction = Transaction.create_account_transaction(validator_account)
+        transaction_queue.add(transaction)
+        node.broadcast_transaction(transaction)
+        return jsonify({"address": validator_account.address})
+    else:
+        response = make_response({"error": "Validator account already exists"})
+        response.status_code = HTTP_ERROR_CODE
+        return response
+
+
+@app.route("/account/create")
+def route_account_create():
+    account = Account()
+    transaction = Transaction.create_account_transaction(account)
+    transaction_queue.add(transaction)
+    node.broadcast_transaction(transaction)
+    return jsonify({"address": account.address})
+
+
+@app.route("/account/transact", methods=["POST"])
+def route_account_transact():
+    request_data = request.get_json()
+    recipient = request_data.get("recipient", None)
+    recipient_account = state.get_account(recipient)
+
+    try:
+        if not recipient_account:
+            raise Exception("Invalid recipient address")
+
+        transaction = Transaction.create_transact_transaction(
+            validator_account, recipient, request_data.get("value")
+        )
+        transaction_queue.add(transaction)
+        node.broadcast_transaction(transaction)
+        return jsonify(transaction.to_json())
+    except Exception as e:
+        return {"error": str(e)}, HTTP_ERROR_CODE
+
+
+@app.route("/account/balance")
+def route_account_balance():
+    try:
+        address = request.args.get("address")
+        balance = Account.get_account_balance(address, state)
+        return jsonify({"address": address, "balance": balance})
+    except Exception as e:
+        return {"error": str(e)}, HTTP_ERROR_CODE
+
+
 if HTTP_PORT != DEFAULT_HTTP_PORT:
-    result = requests.get(f"http://{DEFAULT_HOST}:{DEFAULT_HTTP_PORT}/blockchain")
+    result = requests.get(
+        f"http://{DEFAULT_HOST}:{DEFAULT_HTTP_PORT}/blockchain"
+    )
     try:
         result_blockchain = Blockchain.from_json(result.json())
         blockchain.replace_chain(result_blockchain)
