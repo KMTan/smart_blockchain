@@ -20,9 +20,13 @@ def create_account(base_url):
     return json.loads(response.text)
 
 
-def transact(base_url, to_account, amount):
+def transact(base_url, to_account, amount, gas_limit):
     url = f"{base_url}/account/transact"
-    request_data = {"recipient": to_account, "value": amount}
+    request_data = {
+        "recipient": to_account,
+        "value": amount,
+        "gas_limit": gas_limit,
+    }
     response = requests.post(
         url, headers=HTTP_REQUEST_HEADER, json=request_data
     )
@@ -89,23 +93,28 @@ def main():
     print("\nforge_block:")
     pprint.pprint(response, depth=1)
 
-    response = transact(NODE_2_BASE_URL, data.get("user_address_1"), 5)
-    print("\ntransact:")
-    pprint.pprint(response)
+    for i in range(5):
+        response = transact(NODE_2_BASE_URL, data.get("user_address_1"), 5, 2)
+        print("\ntransact:")
+        pprint.pprint(response)
 
-    response = forge_block(NODE_2_BASE_URL)
-    print("\nforge_block:")
-    pprint.pprint(response, depth=1)
+        response = forge_block(NODE_1_BASE_URL)
+        print("\nforge_block:")
+        pprint.pprint(response, depth=1)
 
     response = get_balance(NODE_2_BASE_URL, data.get("user_address_1"))
     print("\nget_balance user_1:")
     pprint.pprint(response)
 
-    response = get_balance(NODE_1_BASE_URL, data.get("validator_address_node_1"))
+    response = get_balance(
+        NODE_1_BASE_URL, data.get("validator_address_node_1")
+    )
     print("\nget_balance validator_node_1:")
     pprint.pprint(response)
 
-    response = get_balance(NODE_2_BASE_URL, data.get("validator_address_node_2"))
+    response = get_balance(
+        NODE_2_BASE_URL, data.get("validator_address_node_2")
+    )
     print("\nget_balance validator_node_2:")
     pprint.pprint(response)
 

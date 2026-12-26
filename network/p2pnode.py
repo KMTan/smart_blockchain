@@ -11,16 +11,20 @@ MESSAGE_TYPE = {
     "DISCOVERY": 1,
     "ADD_BLOCK": 2,
     "TRANSACTION": 3,
+    "VALIDATE_BLOCK": 4,
 }
 
 
 class P2pNode(Node):
-    def __init__(self, host, port, blockchain, transaction_queue, id=None):
+    def __init__(
+        self, host, port, blockchain, transaction_queue, state, id=None
+    ):
         super().__init__(host, port, id)
         self.host = host
         self.port = port
         self.blockchain = blockchain
         self.transaction_queue = transaction_queue
+        self.state = state
         self.start_p2p()
 
     def start_p2p(self):
@@ -69,6 +73,14 @@ class P2pNode(Node):
         }
         self.send_to_nodes(json.dumps(message))
 
+    def broadcast_validate_block(self, validator_address):
+        message = {
+            "id": str(uuid.uuid4()),
+            "message_type": MESSAGE_TYPE["VALIDATE_BLOCK"],
+            "data": {"validator_address": validator_address},
+        }
+        self.send_to_nodes(json.dumps(message))
+
     def node_message(self, node, data):
         if data.get("message_type") == MESSAGE_TYPE["DISCOVERY"]:
             node_peers = data.get("data").get("connected_peers")
@@ -96,3 +108,23 @@ class P2pNode(Node):
 
         elif data.get("message_type") == MESSAGE_TYPE["TRANSACTION"]:
             self.transaction_queue.add(Transaction.from_json(data.get("data")))
+
+        elif data.get("message_type") == MESSAGE_TYPE["VALIDATE_BLOCK"]:
+            validator_address = data.get("data").get("validator_address")
+            if validator_address != self.id:
+                return
+            try:
+                print(f"I am the validator --> {self.id}")
+                forged_block = Block.forge_block(
+                    self.blockchain.chain[-1],
+                    self.transaction_queue.get_transaction_series(),
+                    self.state,
+                    validator_address,
+                )
+                if forged_block:
+                    self.blockchain.add_block(
+                        forged_block, self.transaction_queue
+                    )
+                    self.broadcast_block(forged_block)
+            except Exception as e:
+                print(f"Error forging block: {e}")

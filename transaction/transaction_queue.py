@@ -13,4 +13,4 @@ class TransactionQueue:
 
     def clear_forged_transaction(self, transaction_series):
         for transaction in transaction_series:
-            self.transaction_queue.pop(transaction["id"])
+            self.transaction_queue.pop(transaction["id"], None)

@@ -5,9 +5,11 @@ from flask import Flask, jsonify, make_response, request
 from account.account import Account
 from blockchain.blockchain import Blockchain, Block
 from network.p2pnode import P2pNode
-from storage.state import State
+from pos.proof_of_stake import ProofOfStake
+from store.state import State
 from transaction.transaction import Transaction, TRANSACTION_TYPE
 from transaction.transaction_queue import TransactionQueue
+from utils.keccak_hash import keccak_hash
 from config import (
     DEFAULT_HTTP_PORT,
     DEFAULT_HOST,
@@ -28,9 +30,18 @@ app = Flask(__name__)
 
 state = State()
 transaction_queue = TransactionQueue()
-validator_account = Account(VALIDATOR_STARTING_BALANCE, VALIDATOR_STARTING_STAKE)
+validator_account = Account(
+    VALIDATOR_STARTING_BALANCE, VALIDATOR_STARTING_STAKE
+)
 blockchain = Blockchain(state)
-node = P2pNode(DEFAULT_HOST, NODE_TCP_PORT, blockchain, transaction_queue)
+node = P2pNode(
+    DEFAULT_HOST,
+    NODE_TCP_PORT,
+    blockchain,
+    transaction_queue,
+    state,
+    validator_account.address,
+)
 
 
 @app.route("/")
@@ -101,15 +112,34 @@ def route_blockchain_forge_block():
         if len(transaction_queue.get_transaction_series()) == 0:
             raise Exception("No transaction available for forging a block")
 
-        forged_block = Block.forge_block(
-            blockchain.chain[-1],
-            transaction_queue.get_transaction_series(),
+        validator_addresses = [peer.id for peer in node.all_nodes]
+        validator_addresses.append(node.id)
+
+        proof_of_stake = ProofOfStake(
+            validator_addresses,
+            keccak_hash(blockchain.chain[-1].get_block_header()),
             state,
         )
-        if forged_block:
-            blockchain.add_block(forged_block, transaction_queue)
-            node.broadcast_block(forged_block)
-            return forged_block.to_json()
+
+        selected_validator = proof_of_stake.select_validator()
+        print(f"selected validator --> {selected_validator}")
+
+        if selected_validator != validator_account.address:
+            node.broadcast_validate_block(selected_validator)
+            return {"validator": selected_validator}
+        else:
+            print(f"I am the validator --> {selected_validator}")
+            forged_block = Block.forge_block(
+                blockchain.chain[-1],
+                transaction_queue.get_transaction_series(),
+                state,
+                selected_validator,
+            )
+
+            if forged_block:
+                blockchain.add_block(forged_block, transaction_queue)
+                node.broadcast_block(forged_block)
+                return forged_block.to_json()
     except Exception as e:
         return {"error": str(e)}, HTTP_ERROR_CODE
 
@@ -141,13 +171,17 @@ def route_account_transact():
     request_data = request.get_json()
     recipient = request_data.get("recipient", None)
     recipient_account = state.get_account(recipient)
+    gas_limit = request_data.get("gas_limit")
 
     try:
         if not recipient_account:
             raise Exception("Invalid recipient address")
 
         transaction = Transaction.create_transact_transaction(
-            validator_account, recipient, request_data.get("value")
+            validator_account,
+            recipient,
+            request_data.get("value"),
+            gas_limit,
         )
         transaction_queue.add(transaction)
         node.broadcast_transaction(transaction)

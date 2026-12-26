@@ -1,6 +1,7 @@
 import time
 from utils.keccak_hash import keccak_hash
 from transaction.transaction import Transaction
+from tries.merkle_tree import MerkleTree
 
 
 class Block:
@@ -12,6 +13,7 @@ class Block:
         timestamp,
         transaction_series,
         state_root,
+        transaction_root,
     ):
         self.parent_hash = parent_hash
         self.beneficiary = beneficiary
@@ -19,6 +21,7 @@ class Block:
         self.timestamp = timestamp
         self.transaction_series = transaction_series
         self.state_root = state_root
+        self.transaction_root = transaction_root
 
     def __repr__(self):
         return f"Block({self.__dict__})"
@@ -39,6 +42,12 @@ class Block:
 
     @staticmethod
     def forge_genesis_block(transaction_series, state):
+        transaction_trie = MerkleTree(
+            [
+                Transaction.from_json(transaction_json)
+                for transaction_json in transaction_series
+            ]
+        )
         return Block(
             parent_hash="0" * 64,
             beneficiary="0" * 64,
@@ -46,18 +55,38 @@ class Block:
             timestamp=1,
             transaction_series=transaction_series,
             state_root=state.get_state_root(),
+            transaction_root=transaction_trie.get_root_hash(),
         )
 
     @staticmethod
-    def forge_block(last_block, transaction_series, state):
+    def forge_block(last_block, transaction_series, state, validator_address):
         last_block_header = last_block.get_block_header()
+        transaction_list = [
+            Transaction.from_json(transaction_json)
+            for transaction_json in transaction_series
+        ]
+        total_fee = sum(
+            [transaction.gas_fee for transaction in transaction_list]
+        )
+        if total_fee > 0:
+            validation_reward_transaction = (
+                Transaction.create_validation_reward_transaction(
+                    validator_address, total_fee
+                )
+            )
+            transaction_series.append(validation_reward_transaction.to_json())
+            transaction_list.append(validation_reward_transaction)
+
+        transaction_trie = MerkleTree(transaction_list)
+
         return Block(
             parent_hash=keccak_hash(last_block_header),
-            beneficiary="---beneficiary---",
+            beneficiary=validator_address,
             number=last_block_header["number"] + 1,
             timestamp=time.time_ns(),
             transaction_series=transaction_series,
             state_root=state.get_state_root(),
+            transaction_root=transaction_trie.get_root_hash(),
         )
 
     @staticmethod
@@ -85,7 +114,9 @@ class Block:
         if block_header["number"] != last_block_header["number"] + 1:
             raise Exception("The block number must only increase by 1")
 
-        Transaction.validate_transaction_series(block.transaction_series, state)
+        Transaction.validate_transaction_series(
+            block.transaction_series, state, block.transaction_root
+        )
 
     @staticmethod
     def execute_block_transaction_series(block, state):

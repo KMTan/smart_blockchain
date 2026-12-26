@@ -1,12 +1,15 @@
 import json
+import random
 import uuid
 from account.account import Account
+from tries.merkle_tree import MerkleTree
 from utils.keccak_hash import keccak_hash
 
 TRANSACTION_TYPE = {
     "CREATE_ACCOUNT": "CREATE_ACCOUNT",
     "DEPOSIT_STAKE": "DEPOSIT_STAKE",
     "TRANSACT": "TRANSACT",
+    "VALIDATION_REWARD": "VALIDATION_REWARD",
 }
 
 
@@ -19,6 +22,8 @@ class Transaction:
         value=None,
         data=None,
         signature=None,
+        gas_limit=None,
+        gas_fee=None,
     ):
         self.id = id or str(uuid.uuid4())
         self.account = account or "-"
@@ -26,9 +31,16 @@ class Transaction:
         self.value = value or 0
         self.data = data or "-"
         self.signature = signature or "-"
+        self.gas_limit = gas_limit or 0
+        self.gas_fee = (
+            gas_fee or random.uniform(0.2, 0.7) * self.gas_limit
+        )  # gas_price * gas_limit
 
     def to_json(self):
         return self.__dict__
+
+    def get_hash(self):
+        return keccak_hash(self.to_json())
 
     @staticmethod
     def from_json(transaction_json):
@@ -44,11 +56,12 @@ class Transaction:
         )
 
     @staticmethod
-    def create_transact_transaction(account, recipient, value):
+    def create_transact_transaction(account, recipient, value, gas_limit):
         transaction_data = {
             "account": account.address,
             "recipient": recipient,
             "value": value,
+            "gas_limit": gas_limit,
             "data": {
                 "type": TRANSACTION_TYPE["TRANSACT"],
             },
@@ -56,6 +69,14 @@ class Transaction:
         return Transaction(
             **transaction_data,
             signature=account.sign(keccak_hash(json.dumps(transaction_data))),
+        )
+
+    @staticmethod
+    def create_validation_reward_transaction(validator_address, value):
+        return Transaction(
+            recipient=validator_address,
+            value=value,
+            data={"type": TRANSACTION_TYPE["VALIDATION_REWARD"]},
         )
 
     @staticmethod
@@ -74,7 +95,6 @@ class Transaction:
                     f"Field '{field}' is unexpected in transaction's account data"
                 )
 
-
     @staticmethod
     def validate_transact_transaction(transaction, state):
         sender_address = transaction.account
@@ -82,6 +102,7 @@ class Transaction:
             "account": sender_address,
             "recipient": transaction.recipient,
             "value": transaction.value,
+            "gas_limit": transaction.gas_limit,
             "data": transaction.data,
         }
         signature = transaction.signature
@@ -104,11 +125,35 @@ class Transaction:
                 f"Invalid recipient address: {transaction.recipient}"
             )
 
-        account_balance = account_data.get("balance")
-        if transaction.value > account_balance:
+        if transaction.gas_limit <= 0:
             raise Exception(
-                f"Transaction: {transaction.id} "
-                f"transaction value exceeds the balance: {account_balance}"
+                f"Transaction: {transaction.id} - Transaction gas limit must be more than 0!"
+            )
+
+        if transaction.gas_limit < transaction.gas_fee:
+            raise Exception(
+                f"Transaction: {transaction.id} - "
+                f"Transaction gas limit is less than the required gas fee: {transaction.gas_fee}"
+            )
+
+        account_balance = account_data.get("balance")
+        if (transaction.value + transaction.gas_fee) > account_balance:
+            raise Exception(
+                f"transaction value and gas fee exceeds the balance: {account_balance} "
+                f"Transaction: {transaction.id}"
+            )
+
+    @staticmethod
+    def validate_validation_reward_transaction(transaction):
+        if transaction.value < 0:
+            raise Exception("Transaction's gas fee must be a positive value")
+
+    @staticmethod
+    def validate_transaction_root(transaction_list, transaction_root):
+        merkle_tree = MerkleTree(transaction_list)
+        if merkle_tree.get_root_hash() != transaction_root:
+            raise Exception(
+                "Transaction root hash does not match with the block's transaction root hash"
             )
 
     @staticmethod
@@ -133,25 +178,53 @@ class Transaction:
         sender_account_data = state.get_account(sender_address)
         recipient_account_data = state.get_account(recipient_address)
         value = transaction.value
-        sender_account_data["balance"] -= value
+        gas_fee = transaction.gas_fee
+        sender_account_data["balance"] -= value + gas_fee
         recipient_account_data["balance"] += value
         state.put_account(sender_address, sender_account_data)
         state.put_account(recipient_address, recipient_account_data)
 
     @staticmethod
-    def validate_transaction_series(transaction_series, state):
-        for transaction in [
+    def execute_validation_reward_transaction(transaction, state):
+        recipient_address = transaction.recipient
+        value = transaction.value
+        account_data = state.get_account(recipient_address)
+        account_data["balance"] += value
+        state.put_account(recipient_address, account_data)
+
+    @staticmethod
+    def validate_transaction_series(
+        transaction_series, state, transaction_root
+    ):
+        transaction_list = [
             Transaction.from_json(transaction_json)
             for transaction_json in transaction_series
-        ]:
-            if transaction.data.get("type") == TRANSACTION_TYPE["CREATE_ACCOUNT"]:
+        ]
+
+        Transaction.validate_transaction_root(
+            transaction_list, transaction_root
+        )
+
+        for transaction in transaction_list:
+            if (
+                transaction.data.get("type")
+                == TRANSACTION_TYPE["CREATE_ACCOUNT"]
+            ):
                 Transaction.validate_create_account_transaction(transaction)
-            if transaction.data.get("type") == TRANSACTION_TYPE["DEPOSIT_STAKE"]:
+            if (
+                transaction.data.get("type")
+                == TRANSACTION_TYPE["DEPOSIT_STAKE"]
+            ):
                 Transaction.validate_deposit_stake_transaction(
                     transaction, state
                 )
             if transaction.data.get("type") == TRANSACTION_TYPE["TRANSACT"]:
                 Transaction.validate_transact_transaction(transaction, state)
+            if (
+                transaction.data.get("type")
+                == TRANSACTION_TYPE["VALIDATION_REWARD"]
+            ):
+                Transaction.validate_validation_reward_transaction(transaction)
 
     @staticmethod
     def execute_transaction_series(transaction_series, state):
@@ -159,13 +232,26 @@ class Transaction:
             Transaction.from_json(transaction_json)
             for transaction_json in transaction_series
         ]:
-            if transaction.data.get("type") == TRANSACTION_TYPE["CREATE_ACCOUNT"]:
+            if (
+                transaction.data.get("type")
+                == TRANSACTION_TYPE["CREATE_ACCOUNT"]
+            ):
                 Transaction.execute_create_account_transaction(
                     transaction, state
                 )
-            if transaction.data.get("type") == TRANSACTION_TYPE["DEPOSIT_STAKE"]:
+            if (
+                transaction.data.get("type")
+                == TRANSACTION_TYPE["DEPOSIT_STAKE"]
+            ):
                 Transaction.execute_deposit_stake_transaction(
                     transaction, state
                 )
             if transaction.data.get("type") == TRANSACTION_TYPE["TRANSACT"]:
                 Transaction.execute_transact_transaction(transaction, state)
+            if (
+                transaction.data.get("type")
+                == TRANSACTION_TYPE["VALIDATION_REWARD"]
+            ):
+                Transaction.execute_validation_reward_transaction(
+                    transaction, state
+                )
