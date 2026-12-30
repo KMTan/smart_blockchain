@@ -1,4 +1,6 @@
 import time
+from config import TRANSACTION_TYPE
+from interpreter.opcode_interpreter import OpcodeInterpreter
 from utils.keccak_hash import keccak_hash
 from transaction.transaction import Transaction
 from tries.merkle_tree import MerkleTree
@@ -68,6 +70,22 @@ class Block:
         total_fee = sum(
             [transaction.gas_fee for transaction in transaction_list]
         )
+
+        # Extract the smart contract's transaction gas fees
+        smart_contract_gas_fee = 0
+        for transaction in transaction_list:
+            if transaction.data.get("type") == TRANSACTION_TYPE["TRANSACT"]:
+                recipient_account_data = state.get_account(
+                    transaction.recipient
+                )
+                code_hash = recipient_account_data.get("code_hash")
+                if code_hash:
+                    smart_contract_gas_fee += OpcodeInterpreter.get_gas_usage(
+                        recipient_account_data.get("code")
+                    )
+
+        total_fee += smart_contract_gas_fee
+
         if total_fee > 0:
             validation_reward_transaction = (
                 Transaction.create_validation_reward_transaction(

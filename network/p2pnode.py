@@ -14,10 +14,20 @@ MESSAGE_TYPE = {
     "VALIDATE_BLOCK": 4,
 }
 
+MESSAGE_EXPIRE_DURATION = 5
+
 
 class P2pNode(Node):
     def __init__(
-        self, host, port, blockchain, transaction_queue, state, id=None
+        self,
+        host,
+        port,
+        blockchain,
+        transaction_queue,
+        state,
+        id=None,
+        target_host=None,
+        target_port=None,
     ):
         super().__init__(host, port, id)
         self.host = host
@@ -25,12 +35,18 @@ class P2pNode(Node):
         self.blockchain = blockchain
         self.transaction_queue = transaction_queue
         self.state = state
+        self.received_messages = {}
+        self.target_host = target_host
+        self.target_port = int(target_port) if target_port is not None else None
         self.start_p2p()
 
     def start_p2p(self):
         self.start()
         if self.port != DEFAULT_TCP_PORT:
-            self.connect_with_node(DEFAULT_HOST, DEFAULT_TCP_PORT)
+            if self.target_host is not None and self.target_port is not None:
+                self.connect_with_node(self.target_host, self.target_port)
+            else:
+                self.connect_with_node(DEFAULT_HOST, DEFAULT_TCP_PORT)
 
         discover_thread = Thread(target=self.peer_discovery_loop)
         discover_thread.start()
@@ -82,6 +98,14 @@ class P2pNode(Node):
         self.send_to_nodes(json.dumps(message))
 
     def node_message(self, node, data):
+        message_id = data.get("id")
+        if message_id in self.received_messages:
+            return
+        else:
+            self.received_messages[message_id] = (
+                time.time() + MESSAGE_EXPIRE_DURATION
+            )
+
         if data.get("message_type") == MESSAGE_TYPE["DISCOVERY"]:
             node_peers = data.get("data").get("connected_peers")
 
@@ -128,3 +152,15 @@ class P2pNode(Node):
                     self.broadcast_block(forged_block)
             except Exception as e:
                 print(f"Error forging block: {e}")
+
+        self.purge_old_messages()
+
+    def purge_old_messages(self):
+        now = time.time()
+        expired_msg_ids = [
+            msg_id
+            for msg_id, msg_ts in self.received_messages.items()
+            if msg_ts < now
+        ]
+        for msg_id in expired_msg_ids:
+            self.received_messages.pop(msg_id)

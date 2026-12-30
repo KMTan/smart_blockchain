@@ -2,15 +2,11 @@ import json
 import random
 import uuid
 from account.account import Account
+from account.smart_contract_account import SmartContractAccount
+from config import TRANSACTION_TYPE
+from interpreter.opcode_interpreter import OpcodeInterpreter
 from tries.merkle_tree import MerkleTree
 from utils.keccak_hash import keccak_hash
-
-TRANSACTION_TYPE = {
-    "CREATE_ACCOUNT": "CREATE_ACCOUNT",
-    "DEPOSIT_STAKE": "DEPOSIT_STAKE",
-    "TRANSACT": "TRANSACT",
-    "VALIDATION_REWARD": "VALIDATION_REWARD",
-}
 
 
 class Transaction:
@@ -80,6 +76,17 @@ class Transaction:
         )
 
     @staticmethod
+    def create_smart_contract_transaction(account):
+        transaction_data = {
+            "account": account.address,
+            "data": {
+                "type": TRANSACTION_TYPE["CREATE_SMART_CONTRACT"],
+                "account_data": account.to_json(),
+            },
+        }
+        return Transaction(**transaction_data)
+
+    @staticmethod
     def validate_create_account_transaction(transaction):
         expected_account_data_fields = set(Account().to_json().keys())
         fields = set(transaction.data.get("account_data").keys())
@@ -130,6 +137,13 @@ class Transaction:
                 f"Transaction: {transaction.id} - Transaction gas limit must be more than 0!"
             )
 
+        recipient_account_data = state.get_account(transaction.recipient)
+        code_hash = recipient_account_data.get("code_hash")
+        if code_hash:
+            transaction.gas_fee += OpcodeInterpreter.get_gas_usage(
+                recipient_account_data.get("code")
+            )
+
         if transaction.gas_limit < transaction.gas_fee:
             raise Exception(
                 f"Transaction: {transaction.id} - "
@@ -157,6 +171,27 @@ class Transaction:
             )
 
     @staticmethod
+    def validate_create_smart_contract_transaction(transaction):
+        expected_account_data_fields = set(
+            SmartContractAccount([]).to_json().keys()
+        )
+        fields = set(transaction.data.get("account_data").keys())
+
+        if len(fields) != len(expected_account_data_fields):
+            raise Exception(
+                "The number of fields in the transaction data are invalid"
+            )
+
+        for field in fields:
+            if field not in expected_account_data_fields:
+                raise Exception(
+                    f"Field '{field}' is unexpected in transaction's account data"
+                )
+
+        if not transaction.data.get("account_data").get("code"):
+            raise Exception("Smart contract's instruction list is empty!")
+
+    @staticmethod
     def execute_create_account_transaction(transaction, state):
         account_data = transaction.data.get("account_data")
         address = account_data.get("address")
@@ -179,8 +214,20 @@ class Transaction:
         recipient_account_data = state.get_account(recipient_address)
         value = transaction.value
         gas_fee = transaction.gas_fee
-        sender_account_data["balance"] -= value + gas_fee
-        recipient_account_data["balance"] += value
+
+        code_hash = recipient_account_data.get("code_hash")
+        if code_hash:
+            instruction_list = recipient_account_data.get("code")
+            interpreter = OpcodeInterpreter(instruction_list)
+            print(
+                f"\nSmart Contract Code: {instruction_list}"
+                f" - Result: {interpreter.run()}"
+            )
+            sender_account_data["balance"] -= gas_fee
+        else:
+            sender_account_data["balance"] -= value + gas_fee
+            recipient_account_data["balance"] += value
+
         state.put_account(sender_address, sender_account_data)
         state.put_account(recipient_address, recipient_account_data)
 
@@ -191,6 +238,12 @@ class Transaction:
         account_data = state.get_account(recipient_address)
         account_data["balance"] += value
         state.put_account(recipient_address, account_data)
+
+    @staticmethod
+    def execute_create_smart_contract_transaction(transaction, state):
+        account_data = transaction.data.get("account_data")
+        code_hash = account_data.get("code_hash")
+        state.put_account(code_hash, account_data)
 
     @staticmethod
     def validate_transaction_series(
@@ -225,6 +278,13 @@ class Transaction:
                 == TRANSACTION_TYPE["VALIDATION_REWARD"]
             ):
                 Transaction.validate_validation_reward_transaction(transaction)
+            if (
+                transaction.data.get("type")
+                == TRANSACTION_TYPE["CREATE_SMART_CONTRACT"]
+            ):
+                Transaction.validate_create_smart_contract_transaction(
+                    transaction
+                )
 
     @staticmethod
     def execute_transaction_series(transaction_series, state):
@@ -253,5 +313,12 @@ class Transaction:
                 == TRANSACTION_TYPE["VALIDATION_REWARD"]
             ):
                 Transaction.execute_validation_reward_transaction(
+                    transaction, state
+                )
+            if (
+                transaction.data.get("type")
+                == TRANSACTION_TYPE["CREATE_SMART_CONTRACT"]
+            ):
+                Transaction.execute_create_smart_contract_transaction(
                     transaction, state
                 )

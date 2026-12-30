@@ -3,17 +3,19 @@ from random import randint
 import requests
 from flask import Flask, jsonify, make_response, request
 from account.account import Account
+from account.smart_contract_account import SmartContractAccount
 from blockchain.blockchain import Blockchain, Block
 from network.p2pnode import P2pNode
 from pos.proof_of_stake import ProofOfStake
 from store.state import State
-from transaction.transaction import Transaction, TRANSACTION_TYPE
+from transaction.transaction import Transaction
 from transaction.transaction_queue import TransactionQueue
 from utils.keccak_hash import keccak_hash
 from config import (
     DEFAULT_HTTP_PORT,
     DEFAULT_HOST,
     DEFAULT_TCP_PORT,
+    TRANSACTION_TYPE,
     VALIDATOR_STARTING_BALANCE,
     VALIDATOR_STARTING_STAKE,
 )
@@ -22,9 +24,16 @@ HTTP_PORT = DEFAULT_HTTP_PORT
 NODE_TCP_PORT = DEFAULT_TCP_PORT
 HTTP_ERROR_CODE = 400
 
+target_host = None
+target_tcp_port = None
+target_http_port = None
+
 if len(sys.argv) > 1:
     HTTP_PORT = int(sys.argv[1])
     NODE_TCP_PORT = randint(8001, 8999)
+
+if len(sys.argv) > 2:
+    target_host, target_tcp_port, target_http_port = sys.argv[2].split(":")
 
 app = Flask(__name__)
 
@@ -41,6 +50,8 @@ node = P2pNode(
     transaction_queue,
     state,
     validator_account.address,
+    target_host,
+    target_tcp_port,
 )
 
 
@@ -166,6 +177,25 @@ def route_account_create():
     return jsonify({"address": account.address})
 
 
+@app.route("/account/create_smart_contract", methods=["POST", "GET"])
+def route_account_create_smart_contract():
+    try:
+        code = (
+            request.args.get("code")
+            or (request.get_json(silent=True) or {}).get("code")
+            or ""
+        )
+        transaction = Transaction.create_smart_contract_transaction(
+            SmartContractAccount(code)
+        )
+        transaction_queue.add(transaction)
+        node.broadcast_transaction(transaction)
+        response = transaction.data.get("account_data")
+        return response
+    except Exception as e:
+        return {"error": str(e)}, HTTP_ERROR_CODE
+
+
 @app.route("/account/transact", methods=["POST"])
 def route_account_transact():
     request_data = request.get_json()
@@ -200,16 +230,28 @@ def route_account_balance():
         return {"error": str(e)}, HTTP_ERROR_CODE
 
 
-if HTTP_PORT != DEFAULT_HTTP_PORT:
+def request_sync(target_host, target_http_port):
     result = requests.get(
-        f"http://{DEFAULT_HOST}:{DEFAULT_HTTP_PORT}/blockchain"
+        f"http://{target_host}:{target_http_port}/blockchain"
     )
     try:
         result_blockchain = Blockchain.from_json(result.json())
         blockchain.replace_chain(result_blockchain)
-        print("Synchronized blockchain with the default node")
+        print(
+            f"Synchronized blockchain with node {target_host}:{target_http_port}"
+        )
     except Exception as e:
         print(f"Error in synchronizing chain: {e}")
+
+
+if HTTP_PORT != DEFAULT_HTTP_PORT:
+    if target_http_port:
+        request_sync(target_host, target_http_port)
+    else:
+        request_sync(DEFAULT_HOST, DEFAULT_HTTP_PORT)
+else:
+    if target_http_port:
+        request_sync(target_host, target_http_port)
 
 
 app.run(port=HTTP_PORT)

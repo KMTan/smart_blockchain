@@ -67,6 +67,15 @@ def forge_block(base_url):
     return json.loads(response.text)
 
 
+def create_smart_contract(base_url, code):
+    url = f"{base_url}/account/create_smart_contract"
+    request_data = {"code": code}
+    response = requests.post(
+        url, headers=HTTP_REQUEST_HEADER, json=request_data
+    )
+    return json.loads(response.text)
+
+
 def main():
     data = {}
 
@@ -101,6 +110,42 @@ def main():
         response = forge_block(NODE_1_BASE_URL)
         print("\nforge_block:")
         pprint.pprint(response, depth=1)
+
+    code = [
+        "PUSH",
+        8,
+        "PUSH",
+        10,
+        "PUSH",
+        "k1234",
+        "MUL",
+        "SSTORE",
+        "PUSH",
+        "k1234",
+        "SLOAD",
+        "PUSH",
+        4,
+        "DIV",
+        "STOP",
+    ]
+    response = create_smart_contract(NODE_1_BASE_URL, code)
+    print("\ncreate_smart_contract:")
+    pprint.pprint(response)
+    data["smart_contract_address"] = response.get("code_hash")
+
+    response = forge_block(NODE_2_BASE_URL)
+    print("\nforge_block:")
+    pprint.pprint(response, depth=1)
+
+    response = transact(
+        NODE_2_BASE_URL, data.get("smart_contract_address"), 0, 5
+    )
+    print("\ntransact (smart contract):")
+    pprint.pprint(response)
+
+    response = forge_block(NODE_1_BASE_URL)
+    print("\nforge_block:")
+    pprint.pprint(response, depth=1)
 
     response = get_balance(NODE_2_BASE_URL, data.get("user_address_1"))
     print("\nget_balance user_1:")
